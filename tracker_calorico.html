@@ -418,10 +418,30 @@ const FOOD_DB = {
 function lookupFood(name){
   if(!name) return null;
   const key = name.trim().toLowerCase();
+  if(customFoods[key]) return customFoods[key];
   if(FOOD_DB[key]) return FOOD_DB[key];
-  // match parziale
+  // match parziale (prima tra gli alimenti imparati, poi tra quelli predefiniti)
+  const foundCustom = Object.keys(customFoods).find(k => key.includes(k) || k.includes(key));
+  if(foundCustom) return customFoods[foundCustom];
   const found = Object.keys(FOOD_DB).find(k => key.includes(k) || k.includes(key));
   return found ? FOOD_DB[found] : null;
+}
+
+function allFoodNames(){
+  return Array.from(new Set([...Object.keys(FOOD_DB), ...Object.keys(customFoods)]));
+}
+
+function learnFood(nameRaw, kcal, protein, grams){
+  if(!nameRaw || isNaN(grams) || grams <= 0) return;
+  const key = nameRaw.trim().toLowerCase();
+  if(!key) return;
+  customFoods[key] = {
+    kcal: Math.round(kcal * 100 / grams),
+    protein: Math.round((protein||0) * 100 / grams * 10) / 10,
+    water: 0
+  };
+  store.customFoods = customFoods;
+  saveAllData();
 }
 
 let currentDate = new Date();
@@ -436,6 +456,7 @@ let showStatsModal = false;
 let statsView = { period: 'week', anchorDate: new Date() };
 let bulkStatus = { colazione:'', pranzo:'', cena:'', spuntini:'' };
 let calcProfile = { sex:'uomo', age:'', height:'', weight:'', activity:'moderato', goal:'mantenimento', bodyfat:'' };
+let customFoods = {};
 
 const FEATURE_SUPPORTED = typeof window.showDirectoryPicker === 'function';
 let dirHandle = null;
@@ -443,6 +464,7 @@ let folderStatus = FEATURE_SUPPORTED ? 'disconnected' : 'unsupported'; // discon
 let store = {
   goals: { kcal:2000, protein:90, water:2600 },
   calcProfile: { sex:'uomo', age:'', height:'', weight:'', activity:'moderato', goal:'mantenimento', bodyfat:'' },
+  customFoods: {},
   days: {}
 };
 
@@ -619,6 +641,7 @@ function applyLoadedDefaults(){
     { sex:'uomo', age:'', height:'', weight:'', activity:'moderato', goal:'mantenimento', bodyfat:'' },
     store.calcProfile||{}
   );
+  customFoods = store.customFoods || {};
 }
 
 async function loadAllData(){
@@ -631,6 +654,7 @@ async function loadAllData(){
       store = {
         goals: parsed.goals || {},
         calcProfile: parsed.calcProfile || {},
+        customFoods: parsed.customFoods || {},
         days: parsed.days || {}
       };
     }
@@ -679,6 +703,7 @@ async function tryReconnectFolder(){
         store = {
           goals: parsed.goals || {},
           calcProfile: parsed.calcProfile || {},
+          customFoods: parsed.customFoods || {},
           days: parsed.days || {}
         };
       }
@@ -1389,6 +1414,7 @@ function render(){
         const name = !isNaN(grams) && grams > 0 ? `${nameRaw} (${grams}g)` : nameRaw;
         const food = lookupFood(nameRaw);
         const water = (food && !isNaN(grams) && grams > 0) ? Math.round(food.water * grams / 100) : 0;
+        if(!food) learnFood(nameRaw, kcal, protein, grams);
         dayData[m.key].push({name, kcal, protein, water});
         await saveDay();
         render();
@@ -1465,7 +1491,7 @@ function render(){
 }
 
 function exportData(){
-  const out = { goals: goals, calcProfile: calcProfile, days: store.days };
+  const out = { goals: goals, calcProfile: calcProfile, customFoods: customFoods, days: store.days };
   const blob = new Blob([JSON.stringify(out, null, 2)], {type:'application/json'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1488,6 +1514,10 @@ async function importData(file){
     if(data.calcProfile){
       calcProfile = data.calcProfile;
       store.calcProfile = calcProfile;
+    }
+    if(data.customFoods){
+      customFoods = Object.assign({}, customFoods, data.customFoods);
+      store.customFoods = customFoods;
     }
     if(data.days){
       const normalized = {};
@@ -1528,7 +1558,7 @@ function renderMeal(m){
         <div class="add-row">
           <input class="name" id="name-${m.key}" placeholder="alimento" list="foodlist-${m.key}" autocomplete="off" />
           <datalist id="foodlist-${m.key}">
-            ${Object.keys(FOOD_DB).map(k=>`<option value="${k}">`).join('')}
+            ${allFoodNames().map(k=>`<option value="${k}">`).join('')}
           </datalist>
           <input class="num" id="grams-${m.key}" placeholder="grammi" type="number" />
           <input class="num" id="kcal-${m.key}" placeholder="kcal" type="number" />

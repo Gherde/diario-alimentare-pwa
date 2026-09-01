@@ -242,6 +242,18 @@
     white-space:pre-line;
   }
 
+  .food-suggest{ display:flex; flex-direction:column; gap:5px; }
+  .food-suggest:not(:empty){ margin-top:8px; }
+  .suggest-label{ font-size:11px; color:var(--ink-soft); font-style:italic; }
+  .suggest-item{
+    display:flex; justify-content:space-between; align-items:center; gap:10px;
+    width:100%; background:#fff; border:1px solid var(--paper-line); border-radius:6px;
+    padding:7px 10px; cursor:pointer; text-align:left; font-family:'Inter',sans-serif; font-size:12.5px; color:var(--ink);
+  }
+  .suggest-item:hover{ border-color:var(--teal); background:var(--teal-soft); }
+  .suggest-name{ flex:1; }
+  .suggest-vals{ font-family:'IBM Plex Mono', monospace; font-size:11px; color:var(--ink-soft); white-space:nowrap; }
+
   .goal-modal-bg{
     position:fixed;inset:0;background:rgba(35,48,43,0.35);
     display:flex;align-items:center;justify-content:center;z-index:10;
@@ -431,6 +443,49 @@ function allFoodNames(){
   return Array.from(new Set([...Object.keys(FOOD_DB), ...Object.keys(customFoods)]));
 }
 
+function registerOnlineFood(nameRaw, kcalPer100, proteinPer100){
+  const key = (nameRaw||'').trim().toLowerCase();
+  if(!key) return;
+  customFoods[key] = {
+    kcal: Math.round(kcalPer100),
+    protein: Math.round(proteinPer100*10)/10,
+    water: 0
+  };
+  store.customFoods = customFoods;
+  saveAllData();
+}
+
+async function searchFoodOnline(query){
+  try{
+    const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=6&fields=product_name,brands,nutriments`;
+    const res = await fetch(url);
+    if(!res.ok) return [];
+    const data = await res.json();
+    const products = (data.products||[]).map(p=>{
+      const n = p.nutriments || {};
+      const kcal = n['energy-kcal_100g'];
+      const protein = n['proteins_100g'];
+      const name = (p.product_name || '').trim();
+      if(!name || kcal == null || protein == null) return null;
+      return {
+        label: p.brands ? `${name} (${p.brands})` : name,
+        kcal: Math.round(kcal),
+        protein: Math.round(protein*10)/10
+      };
+    }).filter(Boolean);
+    const seen = new Set();
+    return products.filter(p=>{
+      const k = p.label+'|'+p.kcal+'|'+p.protein;
+      if(seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }).slice(0,6);
+  }catch(e){
+    console.error('errore ricerca alimento online', e);
+    return [];
+  }
+}
+
 function learnFood(nameRaw, kcal, protein, grams){
   if(!nameRaw || isNaN(grams) || grams <= 0) return;
   const key = nameRaw.trim().toLowerCase();
@@ -455,6 +510,7 @@ let showBodyFatPicker = false;
 let showStatsModal = false;
 let statsView = { period: 'week', anchorDate: new Date() };
 let bulkStatus = { colazione:'', pranzo:'', cena:'', spuntini:'' };
+let onlineSuggestions = { colazione:[], pranzo:[], cena:[], spuntini:[] };
 let calcProfile = { sex:'uomo', age:'', height:'', weight:'', activity:'moderato', goal:'mantenimento', bodyfat:'' };
 let customFoods = {};
 
@@ -1172,6 +1228,44 @@ function wireStatsModal(){
   if(statsExportImgBtn) statsExportImgBtn.onclick = ()=> exportStatsImage();
 }
 
+function renderSuggestionsFor(mKey){
+  const container = document.getElementById('suggest-'+mKey);
+  if(!container) return;
+  const results = onlineSuggestions[mKey] || [];
+  if(!results.length){ container.innerHTML = ''; return; }
+  container.innerHTML = `
+    <div class="suggest-label">trovati online, tocca per usare i valori (per 100g):</div>
+    ${results.map((r,i)=>`
+      <button type="button" class="suggest-item" data-idx="${i}">
+        <span class="suggest-name">${escapeHTML(r.label)}</span>
+        <span class="suggest-vals">${r.kcal} kcal &middot; ${r.protein} g prot</span>
+      </button>
+    `).join('')}
+  `;
+  container.querySelectorAll('.suggest-item').forEach(btn=>{
+    btn.onclick = ()=>{
+      const idx = parseInt(btn.getAttribute('data-idx'),10);
+      const chosen = results[idx];
+      if(!chosen) return;
+      const nameInput = document.getElementById('name-'+mKey);
+      const gramsInput = document.getElementById('grams-'+mKey);
+      const kcalInput = document.getElementById('kcal-'+mKey);
+      const protInput = document.getElementById('prot-'+mKey);
+      const grams = parseFloat(gramsInput.value);
+      if(!isNaN(grams) && grams > 0){
+        kcalInput.value = Math.round(chosen.kcal * grams / 100);
+        protInput.value = Math.round(chosen.protein * grams / 100 * 10) / 10;
+      } else {
+        kcalInput.value = chosen.kcal;
+        protInput.value = chosen.protein;
+      }
+      registerOnlineFood(nameInput.value, chosen.kcal, chosen.protein);
+      onlineSuggestions[mKey] = [];
+      container.innerHTML = '';
+    };
+  });
+}
+
 function renderFolderBar(){
   if(folderStatus === 'indexeddb'){
     return `<div class="folder-bar state-connected">
@@ -1399,8 +1493,26 @@ function render(){
         protInput.value = Math.round(food.protein * grams / 100 * 10) / 10;
       }
     }
+    let onlineSearchTimer = null;
     if(nameInput){
-      nameInput.addEventListener('input', autoFill);
+      nameInput.addEventListener('input', ()=>{
+        autoFill();
+        const q = nameInput.value.trim();
+        if(onlineSearchTimer) clearTimeout(onlineSearchTimer);
+        if(!q || q.length < 3 || lookupFood(q)){
+          onlineSuggestions[m.key] = [];
+          renderSuggestionsFor(m.key);
+          return;
+        }
+        onlineSearchTimer = setTimeout(async ()=>{
+          const results = await searchFoodOnline(q);
+          const liveInput = document.getElementById('name-'+m.key);
+          if(liveInput && liveInput.value.trim() === q){
+            onlineSuggestions[m.key] = results;
+            renderSuggestionsFor(m.key);
+          }
+        }, 500);
+      });
       gramsInput.addEventListener('input', autoFill);
     }
 
@@ -1565,7 +1677,8 @@ function renderMeal(m){
           <input class="num" id="prot-${m.key}" placeholder="prot g" type="number" />
           <button id="add-${m.key}">+ aggiungi</button>
         </div>
-        <div class="empty-hint" id="hint-${m.key}">scrivi l'alimento e i grammi: calorie e proteine si calcolano da sole (se non riconosciuto, inseriscile a mano)</div>
+        <div class="food-suggest" id="suggest-${m.key}"></div>
+        <div class="empty-hint" id="hint-${m.key}">scrivi l'alimento e i grammi: calorie e proteine si calcolano da sole. Se non lo riconosco, cerco online e ti propongo i valori per porzione</div>
 
         <div class="bulk-box">
           <textarea class="bulk-input" id="bulk-${m.key}" rows="2" placeholder="incolla piu alimenti, uno per riga: es.&#10;banana 120g&#10;speck 50g"></textarea>
